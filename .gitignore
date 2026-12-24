@@ -1,0 +1,21 @@
+# Données volumineuses (Clothing Dataset Kaggle) et index généré
+dataset/
+index/
+
+# Environnements virtuels Python
+.venv/
+venv/
+env/
+
+# Cache et fichiers compilés Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Fichiers IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
