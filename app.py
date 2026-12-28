@@ -367,7 +367,17 @@ def main() -> None:
         st.subheader("🖼️ Image requête")
         st.image(query_pil, use_container_width=True)
         label_display = query_label if query_label else "Inconnue"
-        st.markdown(f"**Fichier :** `{query_name}`  \n**Catégorie :** `{label_display}`")
+        dom_color = query_feats["dominant_color"]
+        st.markdown(
+            f"**Fichier :** `{query_name}`  \n"
+            f"**Catégorie :** `{label_display}`  \n"
+            f"**Couleur détectée :** "
+            f"<span style='display:inline-block;width:12px;height:12px;border-radius:3px;"
+            f"background:{dom_color['hex']};border:1px solid rgba(128,128,128,0.5);"
+            f"vertical-align:middle;margin-right:5px;'></span>"
+            f"`{dom_color['name']}` ({dom_color['hex']})",
+            unsafe_allow_html=True,
+        )
 
     with col_vis:
         st.subheader("📊 Descripteurs extraits")
@@ -376,13 +386,28 @@ def main() -> None:
         plt.close(fig)
 
         glcm = query_feats["glcm_props"]
+        dom_color = query_feats["dominant_color"]
         st.caption(
             f"Dimensions extraites : HSV **{len(query_feats['hist_hsv'])}** · "
             f"Texture **{len(query_feats['texture_vec'])}** (LBP 26 + GLCM 5) · "
             f"Global **{len(query_feats['global_vec'])}**"
         )
-        glcm_cols = st.columns(5)
-        for col_g, (prop_name, prop_val) in zip(glcm_cols, glcm.items()):
+        # Couleur détectée placée directement à côté de Contrast et des métriques GLCM
+        metric_cols = st.columns(6)
+        with metric_cols[0]:
+            st.metric(
+                "Couleur",
+                dom_color["name"],
+                delta=dom_color["hex"],
+                delta_color="off",
+                help=f"Couleur dominante détectée sur le vêtement (RGB {dom_color['rgb']}, part {dom_color['ratio'] * 100:.0f}%).",
+            )
+            st.markdown(
+                f"<div style='height:8px;border-radius:4px;background:{dom_color['hex']};"
+                f"border:1px solid rgba(128,128,128,0.45);margin-top:-10px;'></div>",
+                unsafe_allow_html=True,
+            )
+        for col_g, (prop_name, prop_val) in zip(metric_cols[1:], glcm.items()):
             col_g.metric(prop_name.capitalize(), f"{prop_val:.3f}")
 
     # Bandeau métriques d'évaluation en haut des résultats

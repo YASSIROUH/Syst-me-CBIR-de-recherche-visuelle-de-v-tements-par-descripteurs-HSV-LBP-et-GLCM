@@ -357,6 +357,132 @@ def extract_glcm_features(img_gray: np.ndarray) -> Tuple[np.ndarray, Dict[str, f
     return glcm_vec, raw_props
 
 
+def _classify_hsv_color_fr(h: float, s: float, v: float) -> str:
+    """
+    Traduit une couleur dominante HSV (échelle OpenCV : H in [0, 179], S et V in [0, 255])
+    en nom de couleur vestimentaire en français.
+    """
+    if v < 45:
+        return "Noir"
+    if s < 38 or (s < 55 and v < 75):
+        if v >= 200:
+            return "Blanc"
+        if v >= 145:
+            return "Gris clair"
+        if v >= 75:
+            return "Gris"
+        return "Gris foncé"
+
+    # Tons chauds peu saturés et lumineux -> Beige / Crème
+    if 10 <= h <= 30 and s < 95 and v >= 145:
+        return "Beige"
+
+    if h < 8 or h >= 165:
+        if v < 140:
+            return "Bordeaux"
+        if s < 125 and v >= 160:
+            return "Rose"
+        return "Rouge"
+    if h < 22:
+        if v < 135:
+            return "Marron"
+        if s < 110 and v >= 160:
+            return "Beige"
+        return "Orange"
+    if h < 35:
+        if v < 130:
+            return "Kaki"
+        if s < 100 and v >= 165:
+            return "Beige"
+        return "Jaune"
+    if h < 85:
+        return "Vert foncé" if v < 100 else "Vert"
+    if h < 102:
+        return "Bleu pétrole" if v < 115 else "Turquoise"
+    if h < 132:
+        if v < 115:
+            return "Bleu marine"
+        if s < 100 and v >= 160:
+            return "Bleu clair"
+        return "Bleu"
+    if h < 155:
+        return "Violet"
+    return "Bordeaux" if v < 140 else "Rose"
+
+
+def detect_dominant_color(img_bgr: np.ndarray, k_clusters: int = 3) -> Dict[str, Any]:
+    """
+    Détecte la couleur dominante du vêtement en se concentrant sur la région
+    centrale elliptique tout en écartant la couleur d'arrière-plan estimée
+    depuis les bords de l'image, puis en appliquant K-Means (`cv2.kmeans`).
+
+    Returns
+    -------
+    dict[str, Any]
+        Dictionnaire contenant `name` (nom FR), `hex` (`#RRGGBB`),
+        `rgb` `(R, G, B)`, `hsv` `(H, S, V)` et `ratio` (part du cluster dominant).
+    """
+    small = cv2.resize(img_bgr, (128, 128), interpolation=cv2.INTER_AREA)
+    h, w, _ = small.shape
+
+    # Estimation de la couleur de fond depuis les 4 bordures (12 % de marge)
+    margin = max(int(min(h, w) * 0.12), 4)
+    border_pixels = np.concatenate(
+        [
+            small[:margin, :, :].reshape(-1, 3),
+            small[-margin:, :, :].reshape(-1, 3),
+            small[margin:-margin, :margin, :].reshape(-1, 3),
+            small[margin:-margin, -margin:, :].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    bg_bgr = np.median(border_pixels, axis=0).astype(np.float32)
+
+    # Masque elliptique central centré sur le vêtement
+    yy, xx = np.ogrid[:h, :w]
+    cy, cx = h / 2.0, w / 2.0
+    ry, rx = h * 0.32, w * 0.32
+    center_mask = (((yy - cy) / ry) ** 2 + ((xx - cx) / rx) ** 2) <= 1.0
+    center_pixels = small[center_mask].astype(np.float32)
+
+    # Filtrage des pixels centraux trop proches de l'arrière-plan (si suffisamment de pixels restent)
+    dists_to_bg = np.linalg.norm(center_pixels - bg_bgr, axis=1)
+    fg_pixels = center_pixels[dists_to_bg > 28.0]
+    pixels = fg_pixels if len(fg_pixels) >= int(0.25 * len(center_pixels)) else center_pixels
+
+    if len(pixels) < k_clusters:
+        dom_bgr = np.median(center_pixels, axis=0).astype(np.uint8)
+        ratio = 1.0
+    else:
+        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 15, 1.0)
+        _, labels, centers = cv2.kmeans(
+            pixels,
+            K=k_clusters,
+            bestLabels=None,
+            criteria=criteria,
+            attempts=3,
+            flags=cv2.KMEANS_PP_CENTERS,
+        )
+        counts = np.bincount(labels.ravel(), minlength=k_clusters)
+        best_idx = int(np.argmax(counts))
+        dom_bgr = np.clip(np.round(centers[best_idx]), 0, 255).astype(np.uint8)
+        ratio = float(counts[best_idx] / max(int(counts.sum()), 1))
+
+    # Conversion BGR -> RGB et HSV (OpenCV)
+    bgr_pixel = dom_bgr.reshape(1, 1, 3)
+    hsv_pixel = cv2.cvtColor(bgr_pixel, cv2.COLOR_BGR2HSV)[0, 0]
+    b_val, g_val, r_val = int(dom_bgr[0]), int(dom_bgr[1]), int(dom_bgr[2])
+    h_val, s_val, v_val = int(hsv_pixel[0]), int(hsv_pixel[1]), int(hsv_pixel[2])
+
+    return {
+        "name": _classify_hsv_color_fr(h_val, s_val, v_val),
+        "hex": f"#{r_val:02X}{g_val:02X}{b_val:02X}",
+        "rgb": (r_val, g_val, b_val),
+        "hsv": (h_val, s_val, v_val),
+        "ratio": round(ratio, 3),
+    }
+
+
 def _l2_normalize(vec: np.ndarray, eps: float = 1e-8) -> np.ndarray:
     """Normalise un vecteur 1D en norme L2 (norme euclidienne unitaire)."""
     norm = float(np.linalg.norm(vec))
@@ -385,13 +511,15 @@ def extract_features(
         - `hist_hsv`    : `np.ndarray` (288,) normalisé L1 (prêt pour Bhattacharyya)
         - `texture_vec` : `np.ndarray` (31,) normalisé L2 (26 LBP + 5 GLCM)
         - `global_vec`  : `np.ndarray` (319,) vecteur fusionné normalisé L2
-        - `lbp_hist`    : `np.ndarray` (26,) histogramme LBP normalisé L1
-        - `glcm_props`  : `dict[str, float]` propriétés de Haralick brutes
+        - `lbp_hist`       : `np.ndarray` (26,) histogramme LBP normalisé L1
+        - `glcm_props`     : `dict[str, float]` propriétés de Haralick brutes
+        - `dominant_color` : `dict[str, Any]` couleur dominante détectée (`name`, `hex`, `rgb`, `hsv`, `ratio`)
     """
-    _, img_hsv, img_gray = preprocess_image(image_path_or_array)
+    img_bgr, img_hsv, img_gray = preprocess_image(image_path_or_array)
 
     # 1. Descripteur couleur HSV (288-D, normalisé L1 pour cv2.HISTCMP_BHATTACHARYYA)
     hist_hsv = extract_hsv_histogram(img_hsv)
+    dominant_color = detect_dominant_color(img_bgr)
 
     # 2. Descripteurs de texture : LBP (26-D) + GLCM (5-D) -> 31-D
     lbp_hist = extract_lbp_histogram(img_gray)
@@ -412,4 +540,5 @@ def extract_features(
         "global_vec": global_vec,
         "lbp_hist": lbp_hist,
         "glcm_props": glcm_props,
+        "dominant_color": dominant_color,
     }
