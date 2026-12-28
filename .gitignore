@@ -1,6 +1,5 @@
-# Données volumineuses (Clothing Dataset Kaggle) et index généré
+# Données volumineuses (Clothing Dataset Kaggle)
 dataset/
-index/
 
 # Environnements virtuels Python
 .venv/
